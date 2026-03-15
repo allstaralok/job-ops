@@ -98,13 +98,17 @@ Run from repository root:
 6. `npm --workspace orchestrator run build:client`
 7. `npm --workspace orchestrator run test:run`
 
-### Native module note (better-sqlite3)
-
-If tests fail with a Node ABI mismatch for `better-sqlite3`, rebuild it before running tests:
-
-- `npm --workspace orchestrator rebuild better-sqlite3`
 
 CI runs on Node 22. If local behavior differs, verify with Node 22 before concluding a change is valid.
+
+### Integration test pre-requisite
+
+Integration tests require a running PostgreSQL instance. Set `TEST_DATABASE_URL` in your `.env` file before running tests:
+
+```
+TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/jobops_test
+```
+
 
 ### Scope-specific checks
 

@@ -2,48 +2,81 @@
  * Database utility scripts.
  */
 
-import { existsSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
-import Database from "better-sqlite3";
-import { getDataDir } from "../config/dataDir";
+import "../config/env";
+import { Client } from "pg";
 
-// Database path - can be overridden via env for Docker
-const DB_PATH = join(getDataDir(), "jobs.db");
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL) {
+  throw new Error("DATABASE_URL environment variable is required");
+}
+
+const ALL_TABLES = [
+  "tracer_click_events",
+  "tracer_links",
+  "post_application_messages",
+  "post_application_sync_runs",
+  "post_application_integrations",
+  "job_chat_runs",
+  "job_chat_messages",
+  "job_chat_threads",
+  "stage_events",
+  "tasks",
+  "interviews",
+  "pipeline_runs",
+  "settings",
+  "jobs",
+];
 
 /**
  * Clear all data from the database (keeps the schema intact).
  */
-export function clearDatabase(): { jobsDeleted: number; runsDeleted: number } {
-  const sqlite = new Database(DB_PATH);
+export async function clearDatabase(): Promise<{
+  jobsDeleted: number;
+  runsDeleted: number;
+}> {
+  const client = new Client({ connectionString: DATABASE_URL });
+  await client.connect();
 
   try {
-    sqlite.prepare("DELETE FROM stage_events").run();
-    sqlite.prepare("DELETE FROM tasks").run();
-    sqlite.prepare("DELETE FROM interviews").run();
-    const jobsResult = sqlite.prepare("DELETE FROM jobs").run();
-    const runsResult = sqlite.prepare("DELETE FROM pipeline_runs").run();
+    // Disable triggers during clear to avoid FK constraint issues on ordering
+    await client.query("SET session_replication_role = 'replica'");
+
+    let jobsDeleted = 0;
+    let runsDeleted = 0;
+
+    for (const table of ALL_TABLES) {
+      const result = await client.query(`DELETE FROM ${table}`);
+      if (table === "jobs") jobsDeleted = result.rowCount ?? 0;
+      if (table === "pipeline_runs") runsDeleted = result.rowCount ?? 0;
+    }
+
+    await client.query("SET session_replication_role = DEFAULT");
 
     console.log(
-      `🗑️ Cleared database: ${jobsResult.changes} jobs, ${runsResult.changes} pipeline runs`,
+      `🗑️ Cleared database: ${jobsDeleted} jobs, ${runsDeleted} pipeline runs`,
     );
-    return {
-      jobsDeleted: jobsResult.changes,
-      runsDeleted: runsResult.changes,
-    };
+    return { jobsDeleted, runsDeleted };
   } finally {
-    sqlite.close();
+    await client.end();
   }
 }
 
 /**
- * Delete database file completely (will recreate on next run).
+ * Drop all tables (will recreate on next migrate run).
  */
-export function dropDatabase(): void {
-  if (existsSync(DB_PATH)) {
-    unlinkSync(DB_PATH);
-    console.log("🗑️ Database file deleted");
-  } else {
-    console.log("ℹ️ No database file to delete");
+export async function dropDatabase(): Promise<void> {
+  const client = new Client({ connectionString: DATABASE_URL });
+  await client.connect();
+
+  try {
+    await client.query("SET session_replication_role = 'replica'");
+    for (const table of ALL_TABLES) {
+      await client.query(`DROP TABLE IF EXISTS ${table} CASCADE`);
+    }
+    await client.query("SET session_replication_role = DEFAULT");
+    console.log("🗑️ All tables dropped");
+  } finally {
+    await client.end();
   }
 }
 
@@ -52,8 +85,14 @@ if (process.argv[1]?.includes("clear.ts")) {
   const arg = process.argv[2];
 
   if (arg === "--drop") {
-    dropDatabase();
+    dropDatabase().catch((err) => {
+      console.error("❌ Drop failed:", err);
+      process.exit(1);
+    });
   } else {
-    clearDatabase();
+    clearDatabase().catch((err) => {
+      console.error("❌ Clear failed:", err);
+      process.exit(1);
+    });
   }
 }

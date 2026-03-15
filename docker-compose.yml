@@ -3,6 +3,23 @@
 # =============================================================================
 
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: job-ops-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: jobops
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   job-ops:
     build:
       context: .
@@ -12,16 +29,22 @@ services:
     ports:
       - "3005:3001"
     volumes:
-      # Persist database and generated PDFs
+      # Persist generated PDFs and backups
       - ./data:/app/data
     environment:
       # Server config
       - NODE_ENV=production
       - PORT=3001
 
+      # PostgreSQL connection (uses the service above)
+      - DATABASE_URL=postgres://postgres:postgres@postgres:5432/jobops
+
       # Python path (uses system python in container)
       - PYTHON_PATH=/usr/bin/python3
 
+    depends_on:
+      postgres:
+        condition: service_healthy
     env_file:
       - path: ./.env
         required: false
@@ -31,7 +54,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 10s
+      start_period: 15s
     develop:
       watch:
         # Rebuild container when package.json changes
@@ -62,4 +85,5 @@ services:
 
 # Volumes for data persistence
 volumes:
+  pgdata:
   data:

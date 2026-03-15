@@ -107,11 +107,11 @@ export async function approvePostApplicationInboxItem(args: {
   }
 
   const decidedAt = Date.now();
-  const updated = db.transaction((tx) => {
+  const updated = await db.transaction(async (tx) => {
     let stageEventId: string | null = null;
     const decidedAtIso = new Date(decidedAt).toISOString();
 
-    const messageUpdateResult = tx
+    const messageUpdateResult = await tx
       .update(postApplicationMessages)
       .set({
         processingStatus: "manual_linked",
@@ -125,9 +125,8 @@ export async function approvePostApplicationInboxItem(args: {
           eq(postApplicationMessages.id, message.id),
           eq(postApplicationMessages.processingStatus, "pending_user"),
         ),
-      )
-      .run();
-    if (messageUpdateResult.changes === 0) {
+      );
+    if ((messageUpdateResult.rowCount ?? 0) === 0) {
       throw conflict(
         `Message '${message.id}' was already decided by another request.`,
       );
@@ -141,7 +140,7 @@ export async function approvePostApplicationInboxItem(args: {
     const transition = resolveStageTransitionForTarget(resolvedTarget);
 
     if (transition.toStage !== "no_change") {
-      const event = transitionStage(
+      const event = await transitionStage(
         resolvedJobId,
         transition.toStage,
         Math.floor(
@@ -162,13 +161,13 @@ export async function approvePostApplicationInboxItem(args: {
     }
 
     if (message.syncRunId) {
-      tx.update(postApplicationSyncRuns)
+      await tx
+        .update(postApplicationSyncRuns)
         .set({
           messagesApproved: sql`${postApplicationSyncRuns.messagesApproved} + 1`,
           updatedAt: decidedAtIso,
         })
-        .where(eq(postApplicationSyncRuns.id, message.syncRunId))
-        .run();
+        .where(eq(postApplicationSyncRuns.id, message.syncRunId));
     }
 
     return { stageEventId };
@@ -208,9 +207,9 @@ export async function denyPostApplicationInboxItem(args: {
   }
 
   const decidedAt = Date.now();
-  db.transaction((tx) => {
+  await db.transaction(async (tx) => {
     const decidedAtIso = new Date(decidedAt).toISOString();
-    const messageUpdateResult = tx
+    const messageUpdateResult = await tx
       .update(postApplicationMessages)
       .set({
         processingStatus: "ignored",
@@ -224,22 +223,21 @@ export async function denyPostApplicationInboxItem(args: {
           eq(postApplicationMessages.id, message.id),
           eq(postApplicationMessages.processingStatus, "pending_user"),
         ),
-      )
-      .run();
-    if (messageUpdateResult.changes === 0) {
+      );
+    if ((messageUpdateResult.rowCount ?? 0) === 0) {
       throw conflict(
         `Message '${message.id}' was already decided by another request.`,
       );
     }
 
     if (message.syncRunId) {
-      tx.update(postApplicationSyncRuns)
+      await tx
+        .update(postApplicationSyncRuns)
         .set({
           messagesDenied: sql`${postApplicationSyncRuns.messagesDenied} + 1`,
           updatedAt: decidedAtIso,
         })
-        .where(eq(postApplicationSyncRuns.id, message.syncRunId))
-        .run();
+        .where(eq(postApplicationSyncRuns.id, message.syncRunId));
     }
   });
 

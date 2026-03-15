@@ -1,11 +1,8 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTestDb } from "../db/test-helpers";
 
 describe.sequential("Application Tracking Service", () => {
-  let tempDir: string;
   let db: any;
   let schema: any;
   let applicationTracking: any;
@@ -13,14 +10,9 @@ describe.sequential("Application Tracking Service", () => {
 
   beforeEach(async () => {
     vi.resetModules();
-    tempDir = await mkdtemp(join(tmpdir(), "job-ops-service-test-"));
-    process.env.DATA_DIR = tempDir;
-    process.env.NODE_ENV = "test";
+    await setupTestDb();
 
-    // Run migrations
-    await import("../db/migrate");
-
-    // Import modules after env is set
+    // Import modules after DB is ready
     const dbModule = await import("../db/index");
     db = dbModule.db;
     schema = dbModule.schema;
@@ -30,9 +22,6 @@ describe.sequential("Application Tracking Service", () => {
   });
 
   afterEach(async () => {
-    const { closeDb } = await import("../db/index");
-    closeDb();
-    await rm(tempDir, { recursive: true, force: true });
     vi.clearAllMocks();
   });
 
@@ -54,7 +43,7 @@ describe.sequential("Application Tracking Service", () => {
       .select()
       .from(schema.jobs)
       .where(eq(schema.jobs.id, job.id))
-      .get();
+      .then((rows: any[]) => rows[0]);
     expect(jobAfter1?.status).toBe("applied");
     expect(jobAfter1?.appliedAt).toBeTruthy();
 
@@ -71,7 +60,7 @@ describe.sequential("Application Tracking Service", () => {
       .select()
       .from(schema.jobs)
       .where(eq(schema.jobs.id, job.id))
-      .get();
+      .then((rows: any[]) => rows[0]);
     expect(jobAfter2?.status).toBe("in_progress");
   });
 
@@ -104,7 +93,7 @@ describe.sequential("Application Tracking Service", () => {
       .select()
       .from(schema.jobs)
       .where(eq(schema.jobs.id, job.id))
-      .get();
+      .then((rows: any[]) => rows[0]);
     expect(jobUpdated?.status).toBe("in_progress");
     expect(jobUpdated?.outcome).toBe("offer_accepted");
   });
@@ -134,7 +123,7 @@ describe.sequential("Application Tracking Service", () => {
       .select()
       .from(schema.jobs)
       .where(eq(schema.jobs.id, job.id))
-      .get();
+      .then((rows: any[]) => rows[0]);
     expect(jobCheck?.status).toBe("in_progress");
     expect(jobCheck?.outcome).toBe("rejected");
 
@@ -146,7 +135,7 @@ describe.sequential("Application Tracking Service", () => {
       .select()
       .from(schema.jobs)
       .where(eq(schema.jobs.id, job.id))
-      .get();
+      .then((rows: any[]) => rows[0]);
     expect(jobCheck?.status).toBe("applied");
     expect(jobCheck?.outcome).toBeNull();
   });
@@ -198,7 +187,7 @@ describe.sequential("Application Tracking Service", () => {
       .select()
       .from(schema.jobs)
       .where(eq(schema.jobs.id, job.id))
-      .get();
+      .then((rows: any[]) => rows[0]);
     expect(jobCheck?.outcome).toBe("rejected");
     expect(jobCheck?.closedAt).toBe(now);
 
@@ -210,7 +199,7 @@ describe.sequential("Application Tracking Service", () => {
       .select()
       .from(schema.jobs)
       .where(eq(schema.jobs.id, job.id))
-      .get();
+      .then((rows: any[]) => rows[0]);
     expect(jobCheck?.outcome).toBeNull();
     expect(jobCheck?.closedAt).toBeNull();
 
@@ -220,7 +209,7 @@ describe.sequential("Application Tracking Service", () => {
       .select()
       .from(schema.jobs)
       .where(eq(schema.jobs.id, job.id))
-      .get();
+      .then((rows: any[]) => rows[0]);
     expect(jobCheck?.outcome).toBe("offer_accepted");
     expect(jobCheck?.closedAt).toBe(now);
 
@@ -230,7 +219,7 @@ describe.sequential("Application Tracking Service", () => {
       .select()
       .from(schema.jobs)
       .where(eq(schema.jobs.id, job.id))
-      .get();
+      .then((rows: any[]) => rows[0]);
     expect(jobCheck?.outcome).toBeNull();
     expect(jobCheck?.closedAt).toBeNull();
   });
@@ -251,7 +240,7 @@ describe.sequential("Application Tracking Service", () => {
       .select()
       .from(schema.jobs)
       .where(eq(schema.jobs.id, job.id))
-      .get();
+      .then((rows: any[]) => rows[0]);
     expect(jobCheck?.status).toBe("in_progress");
     expect(jobCheck?.outcome).toBeNull();
     expect(jobCheck?.closedAt).toBe(now);
@@ -283,7 +272,7 @@ describe.sequential("Application Tracking Service", () => {
       .select()
       .from(schema.jobs)
       .where(eq(schema.jobs.id, job.id))
-      .get();
+      .then((rows: any[]) => rows[0]);
     expect(jobCheck?.outcome).toBe("withdrawn");
     expect(jobCheck?.closedAt).toBe(now);
   });

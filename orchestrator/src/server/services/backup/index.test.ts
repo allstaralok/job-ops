@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as backup from "./index";
 
@@ -12,32 +11,40 @@ vi.mock("@server/config/dataDir", () => ({
 
 import { getDataDir } from "@server/config/dataDir";
 
+// Mock child_process.spawn so tests don't need a real pg instance
+vi.mock("node:child_process", () => ({
+  spawn: vi.fn(),
+}));
+
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+
+/** Build a fake child process that pg_dump resolves/rejects with. */
+function makeFakeChild(exitCode = 0, stderrMsg = "") {
+  const child = new EventEmitter() as ReturnType<typeof spawn>;
+  const stderrEmitter = new EventEmitter();
+  (child as unknown as Record<string, unknown>).stderr = stderrEmitter;
+
+  process.nextTick(() => {
+    if (stderrMsg) stderrEmitter.emit("data", Buffer.from(stderrMsg));
+    if (exitCode === 0) {
+      // Write a placeholder SQL file so stat() works
+      child.emit("close", 0);
+    } else {
+      child.emit("close", exitCode);
+    }
+  });
+
+  return child;
+}
+
 describe("Backup Service", () => {
   let tempDir: string;
-  let dbPath: string;
 
   beforeEach(async () => {
-    // Create temp directory for tests
     tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "backup-test-"));
-    dbPath = path.join(tempDir, "jobs.db");
-
-    // Create a real SQLite database file for backup() to work.
-    const db = new Database(dbPath);
-    try {
-      db.exec(
-        [
-          "PRAGMA journal_mode = DELETE;",
-          "CREATE TABLE IF NOT EXISTS test_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
-          "DELETE FROM test_items;",
-          "INSERT INTO test_items (name) VALUES ('alpha');",
-        ].join("\n"),
-      );
-    } finally {
-      db.close();
-    }
-
-    // Mock getDataDir to return temp directory
     vi.mocked(getDataDir).mockReturnValue(tempDir);
+    process.env.DATABASE_URL = "postgres://test:test@localhost:5432/testdb";
 
     // Reset backup settings
     backup.setBackupSettings({ enabled: false, hour: 2, maxCount: 5 });
@@ -45,91 +52,97 @@ describe("Backup Service", () => {
   });
 
   afterEach(async () => {
-    // Clean up temp directory
     try {
       await fs.promises.rm(tempDir, { recursive: true, force: true });
     } catch {
       // Ignore cleanup errors
     }
     vi.clearAllMocks();
+    delete process.env.DATABASE_URL;
   });
 
   describe("createBackup", () => {
     it("should create an automatic backup with correct filename format", async () => {
+      vi.mocked(spawn).mockImplementationOnce((_cmd, _args, _opts) => {
+        const child = makeFakeChild(0);
+        // Write dummy sql file so stat works
+        const filePath = (_args as string[]).find((a) => a.endsWith(".sql"));
+        if (filePath) {
+          fs.writeFileSync(filePath, "-- pg_dump output");
+        }
+        return child as ReturnType<typeof spawn>;
+      });
+
       const filename = await backup.createBackup("auto");
 
-      // Check filename format: jobs_YYYY_MM_DD.db
-      expect(filename).toMatch(/^jobs_\d{4}_\d{2}_\d{2}\.db$/);
-
-      // Check file was created
+      expect(filename).toMatch(/^jobs_\d{4}_\d{2}_\d{2}\.sql$/);
       const backupPath = path.join(tempDir, filename);
       expect(fs.existsSync(backupPath)).toBe(true);
-
-      // Check backup is a valid SQLite database with expected data
-      const backupDb = new Database(backupPath, {
-        readonly: true,
-        fileMustExist: true,
-      });
-      try {
-        const row = backupDb
-          .prepare("SELECT name FROM test_items ORDER BY id LIMIT 1")
-          .get() as { name: string } | undefined;
-        expect(row?.name).toBe("alpha");
-      } finally {
-        backupDb.close();
-      }
     });
 
     it("should create a manual backup with correct filename format", async () => {
+      vi.mocked(spawn).mockImplementationOnce((_cmd, _args, _opts) => {
+        const child = makeFakeChild(0);
+        const filePath = (_args as string[]).find((a) => a.endsWith(".sql"));
+        if (filePath) {
+          fs.writeFileSync(filePath, "-- pg_dump output");
+        }
+        return child as ReturnType<typeof spawn>;
+      });
+
       const filename = await backup.createBackup("manual");
 
-      // Check filename format: jobs_manual_YYYY_MM_DD_HH_MM_SS.db
       expect(filename).toMatch(
-        /^jobs_manual_\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}\.db$/,
+        /^jobs_manual_\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}\.sql$/,
       );
-
-      // Check file was created
       const backupPath = path.join(tempDir, filename);
       expect(fs.existsSync(backupPath)).toBe(true);
-
-      const backupDb = new Database(backupPath, {
-        readonly: true,
-        fileMustExist: true,
-      });
-      try {
-        const count = backupDb
-          .prepare("SELECT COUNT(*) as count FROM test_items")
-          .get() as { count: number };
-        expect(count.count).toBe(1);
-      } finally {
-        backupDb.close();
-      }
     });
 
     it("should add a suffix when manual backup name collides", async () => {
-      // Only fake Date to keep async I/O (used by better-sqlite3 backup) real.
       vi.useFakeTimers({ toFake: ["Date"] });
       try {
         vi.setSystemTime(new Date("2026-01-15T12:30:45Z"));
 
+        let callCount = 0;
+        vi.mocked(spawn).mockImplementation((_cmd, _args, _opts) => {
+          const child = makeFakeChild(0);
+          const filePath = (_args as string[]).find((a) => a.endsWith(".sql"));
+          if (filePath && callCount === 0) {
+            fs.writeFileSync(filePath, "-- pg_dump output");
+          } else if (filePath) {
+            fs.writeFileSync(filePath, "-- pg_dump output");
+          }
+          callCount++;
+          return child as ReturnType<typeof spawn>;
+        });
+
         const first = await backup.createBackup("manual");
         const second = await backup.createBackup("manual");
 
-        expect(first).toBe("jobs_manual_2026_01_15_12_30_45.db");
-        expect(second).toBe("jobs_manual_2026_01_15_12_30_45_1.db");
+        expect(first).toBe("jobs_manual_2026_01_15_12_30_45.sql");
+        expect(second).toBe("jobs_manual_2026_01_15_12_30_45_1.sql");
         expect(fs.existsSync(path.join(tempDir, second))).toBe(true);
       } finally {
         vi.useRealTimers();
       }
     });
 
-    it("should throw error if database does not exist", async () => {
-      // Delete the database
-      await fs.promises.unlink(dbPath);
+    it("should throw error if pg_dump fails", async () => {
+      // Reserve the file first so pg_dump can fail and cleanup is tested
+      vi.mocked(spawn).mockImplementationOnce((_cmd, _args, _opts) => {
+        const child = makeFakeChild(1, "connection refused");
+        return child as ReturnType<typeof spawn>;
+      });
 
       await expect(backup.createBackup("auto")).rejects.toThrow(
-        "Database file not found",
+        "pg_dump exited with code 1",
       );
+    });
+
+    it("should throw if DATABASE_URL is not set", async () => {
+      delete process.env.DATABASE_URL;
+      await expect(backup.createBackup("auto")).rejects.toThrow("DATABASE_URL");
     });
   });
 
@@ -140,9 +153,14 @@ describe("Backup Service", () => {
     });
 
     it("should list all backups with metadata", async () => {
-      // Create some backups
-      await backup.createBackup("auto");
-      await backup.createBackup("manual");
+      await fs.promises.writeFile(
+        path.join(tempDir, "jobs_2026_01_15.sql"),
+        "-- dump",
+      );
+      await fs.promises.writeFile(
+        path.join(tempDir, "jobs_manual_2026_01_15_10_00_00.sql"),
+        "-- dump",
+      );
 
       const backups = await backup.listBackups();
 
@@ -154,32 +172,37 @@ describe("Backup Service", () => {
     });
 
     it("should sort backups by date (newest first)", async () => {
-      // Create backups with different dates by manipulating filenames
-      const oldBackup = path.join(tempDir, "jobs_2026_01_01.db");
-      const newBackup = path.join(tempDir, "jobs_2026_01_15.db");
-      await fs.promises.writeFile(oldBackup, "old");
-      await fs.promises.writeFile(newBackup, "new");
+      await fs.promises.writeFile(
+        path.join(tempDir, "jobs_2026_01_01.sql"),
+        "old",
+      );
+      await fs.promises.writeFile(
+        path.join(tempDir, "jobs_2026_01_15.sql"),
+        "new",
+      );
 
       const backups = await backup.listBackups();
 
-      expect(backups[0].filename).toBe("jobs_2026_01_15.db");
-      expect(backups[1].filename).toBe("jobs_2026_01_01.db");
+      expect(backups[0].filename).toBe("jobs_2026_01_15.sql");
+      expect(backups[1].filename).toBe("jobs_2026_01_01.sql");
     });
 
     it("should ignore non-backup files", async () => {
-      // Create a backup and some other files
-      await backup.createBackup("auto");
+      await fs.promises.writeFile(
+        path.join(tempDir, "jobs_2026_01_01.sql"),
+        "-- dump",
+      );
       await fs.promises.writeFile(path.join(tempDir, "random.txt"), "text");
       await fs.promises.writeFile(path.join(tempDir, "jobs.db"), "db");
 
       const backups = await backup.listBackups();
 
       expect(backups).toHaveLength(1);
-      expect(backups[0].filename).toMatch(/^jobs_\d{4}_\d{2}_\d{2}\.db$/);
+      expect(backups[0].filename).toMatch(/^jobs_\d{4}_\d{2}_\d{2}\.sql$/);
     });
 
     it("should include suffixed manual backups", async () => {
-      const filename = "jobs_manual_2026_01_01_12_00_00_2.db";
+      const filename = "jobs_manual_2026_01_01_12_00_00_2.sql";
       await fs.promises.writeFile(path.join(tempDir, filename), "manual");
 
       const backups = await backup.listBackups();
@@ -193,8 +216,9 @@ describe("Backup Service", () => {
 
   describe("deleteBackup", () => {
     it("should delete a backup file", async () => {
-      const filename = await backup.createBackup("auto");
+      const filename = "jobs_2026_01_01.sql";
       const backupPath = path.join(tempDir, filename);
+      await fs.promises.writeFile(backupPath, "-- dump");
 
       expect(fs.existsSync(backupPath)).toBe(true);
 
@@ -213,13 +237,13 @@ describe("Backup Service", () => {
     });
 
     it("should throw error if backup does not exist", async () => {
-      await expect(backup.deleteBackup("jobs_2026_01_01.db")).rejects.toThrow(
+      await expect(backup.deleteBackup("jobs_2026_01_01.sql")).rejects.toThrow(
         "Backup not found",
       );
     });
 
     it("should delete a suffixed manual backup", async () => {
-      const filename = "jobs_manual_2026_01_01_12_00_00_1.db";
+      const filename = "jobs_manual_2026_01_01_12_00_00_1.sql";
       await fs.promises.writeFile(path.join(tempDir, filename), "manual");
 
       await backup.deleteBackup(filename);
@@ -230,40 +254,34 @@ describe("Backup Service", () => {
 
   describe("cleanupOldBackups", () => {
     it("should delete oldest automatic backups when exceeding max count", async () => {
-      // Create 7 auto backups (max is 5)
       for (let i = 1; i <= 7; i++) {
-        const filename = `jobs_2026_01_${String(i).padStart(2, "0")}.db`;
+        const filename = `jobs_2026_01_${String(i).padStart(2, "0")}.sql`;
         await fs.promises.writeFile(path.join(tempDir, filename), "data");
       }
 
-      // Set max count to 5
       backup.setBackupSettings({ maxCount: 5 });
       await backup.cleanupOldBackups();
 
       const remaining = await backup.listBackups();
       expect(remaining).toHaveLength(5);
-      // Should keep the 5 newest (03-07)
       const filenames = remaining.map((b) => b.filename);
-      expect(filenames).toContain("jobs_2026_01_03.db");
-      expect(filenames).toContain("jobs_2026_01_07.db");
-      expect(filenames).not.toContain("jobs_2026_01_01.db");
-      expect(filenames).not.toContain("jobs_2026_01_02.db");
+      expect(filenames).toContain("jobs_2026_01_03.sql");
+      expect(filenames).toContain("jobs_2026_01_07.sql");
+      expect(filenames).not.toContain("jobs_2026_01_01.sql");
+      expect(filenames).not.toContain("jobs_2026_01_02.sql");
     });
 
     it("should not delete manual backups", async () => {
-      // Create auto backups
       for (let i = 1; i <= 7; i++) {
-        const filename = `jobs_2026_01_${String(i).padStart(2, "0")}.db`;
+        const filename = `jobs_2026_01_${String(i).padStart(2, "0")}.sql`;
         await fs.promises.writeFile(path.join(tempDir, filename), "data");
       }
-
-      // Create manual backups
       await fs.promises.writeFile(
-        path.join(tempDir, "jobs_manual_2026_01_01_12_00_00.db"),
+        path.join(tempDir, "jobs_manual_2026_01_01_12_00_00.sql"),
         "manual",
       );
       await fs.promises.writeFile(
-        path.join(tempDir, "jobs_manual_2026_01_02_12_00_00.db"),
+        path.join(tempDir, "jobs_manual_2026_01_02_12_00_00.sql"),
         "manual",
       );
 
@@ -279,9 +297,8 @@ describe("Backup Service", () => {
     });
 
     it("should not delete if count is within limit", async () => {
-      // Create 3 auto backups (max is 5)
       for (let i = 1; i <= 3; i++) {
-        const filename = `jobs_2026_01_${String(i).padStart(2, "0")}.db`;
+        const filename = `jobs_2026_01_${String(i).padStart(2, "0")}.sql`;
         await fs.promises.writeFile(path.join(tempDir, filename), "data");
       }
 

@@ -1,34 +1,24 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTestDb } from "../db/test-helpers";
 
 const originalEnv = { ...process.env };
 
 describe.sequential("envSettings overrides", () => {
-  let tempDir: string;
-  let closeDb: (() => void) | null = null;
-
   beforeEach(async () => {
     vi.resetModules();
-    tempDir = await mkdtemp(join(tmpdir(), "job-ops-env-migration-test-"));
     process.env = {
       ...originalEnv,
-      DATA_DIR: tempDir,
       NODE_ENV: "test",
       MODEL: "test-model",
       LLM_API_KEY: "sk-env-default",
     };
 
-    await import("../db/migrate");
-    const dbMod = await import("../db/index");
-    closeDb = dbMod.closeDb;
+    await setupTestDb();
   });
 
   afterEach(async () => {
-    if (closeDb) closeDb();
-    await rm(tempDir, { recursive: true, force: true });
     process.env = { ...originalEnv };
+    vi.clearAllMocks();
   });
 
   it("applies stored llmApiKey override to process env", async () => {

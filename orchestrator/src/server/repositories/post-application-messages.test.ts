@@ -1,11 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTestDb } from "../db/test-helpers";
 
 describe.sequential("post-application message upsert transition semantics", () => {
-  let tempDir: string;
   let upsertPostApplicationMessage: typeof import("./post-application-messages").upsertPostApplicationMessage;
 
   async function upsertMessage(args: {
@@ -45,20 +42,15 @@ describe.sequential("post-application message upsert transition semantics", () =
 
   beforeEach(async () => {
     vi.resetModules();
-    tempDir = await mkdtemp(join(tmpdir(), "job-ops-post-app-msgs-"));
-    process.env.DATA_DIR = tempDir;
     process.env.NODE_ENV = "test";
 
-    await import("../db/migrate");
+    await setupTestDb();
     ({ upsertPostApplicationMessage } = await import(
       "./post-application-messages"
     ));
   });
 
   afterEach(async () => {
-    const { closeDb } = await import("../db/index");
-    closeDb();
-    await rm(tempDir, { recursive: true, force: true });
     vi.clearAllMocks();
   });
 

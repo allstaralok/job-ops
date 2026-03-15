@@ -225,7 +225,10 @@ async function insertJob(input: CreateJobInput): Promise<Job> {
 
 function isJobUrlUniqueViolation(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return /UNIQUE constraint failed: jobs\.job_url/i.test(error.message);
+  // PostgreSQL unique violation message or code
+  const pgErr = error as Error & { code?: string };
+  if (pgErr.code === "23505") return true;
+  return /unique.*jobs.*job_url|duplicate key.*job_url/i.test(error.message);
 }
 
 async function tryInsertJob(input: CreateJobInput): Promise<Job | null> {
@@ -405,8 +408,8 @@ export async function getUnscoredDiscoveredJobs(
  * Delete jobs by status.
  */
 export async function deleteJobsByStatus(status: JobStatus): Promise<number> {
-  const result = await db.delete(jobs).where(eq(jobs.status, status)).run();
-  return result.changes;
+  const result = await db.delete(jobs).where(eq(jobs.status, status));
+  return result.rowCount ?? 0;
 }
 
 /**
@@ -421,9 +424,8 @@ export async function deleteJobsBelowScore(threshold: number): Promise<number> {
         ne(jobs.status, "applied"),
         ne(jobs.status, "in_progress"),
       ),
-    )
-    .run();
-  return result.changes;
+    );
+  return result.rowCount ?? 0;
 }
 
 // Helper to map database row to Job type

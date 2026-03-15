@@ -66,7 +66,9 @@ function randomTraceCode(): string {
 
 function isUniqueConstraintError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return error.message.toLowerCase().includes("unique constraint failed");
+  const pgErr = error as Error & { code?: string };
+  if (pgErr.code === "23505") return true;
+  return /unique constraint|duplicate key/i.test(error.message);
 }
 
 function buildEventFilters(args: AnalyticsFilterArgs) {
@@ -126,9 +128,9 @@ export async function getOrCreateTracerLink(args: {
     attemptedCodes.add(suffix);
     const token = `${slugPrefix}-${suffix}`;
 
-    let insertResult: { changes: number } | null = null;
+    let insertRowCount = 0;
     try {
-      insertResult = await db
+      const insertResult = await db
         .insert(tracerLinks)
         .values({
           id: createId(),
@@ -148,15 +150,15 @@ export async function getOrCreateTracerLink(args: {
             tracerLinks.sourcePath,
             tracerLinks.destinationUrlHash,
           ],
-        })
-        .run();
+        });
+      insertRowCount = insertResult.rowCount ?? 0;
     } catch (error) {
       if (!isUniqueConstraintError(error)) {
         throw error;
       }
     }
 
-    if (insertResult?.changes && insertResult.changes > 0) {
+    if (insertRowCount > 0) {
       const [created] = await db
         .select()
         .from(tracerLinks)
@@ -262,7 +264,7 @@ export async function listTracerLinkStatsByJob(
       isActive: tracerLinks.isActive,
       clicks: sql<number>`count(${tracerClickEvents.id})`,
       uniqueOpens: sql<number>`count(distinct ${tracerClickEvents.uniqueFingerprintHash})`,
-      botClicks: sql<number>`coalesce(sum(case when ${tracerClickEvents.isLikelyBot} = 1 then 1 else 0 end), 0)`,
+      botClicks: sql<number>`coalesce(sum(case when ${tracerClickEvents.isLikelyBot} = true then 1 else 0 end), 0)`,
       lastClickedAt: sql<number | null>`max(${tracerClickEvents.clickedAt})`,
     })
     .from(tracerLinks)
@@ -313,7 +315,7 @@ export async function getTracerAnalyticsTotals(
     .select({
       clicks: sql<number>`count(${tracerClickEvents.id})`,
       uniqueOpens: sql<number>`count(distinct ${tracerClickEvents.uniqueFingerprintHash})`,
-      botClicks: sql<number>`coalesce(sum(case when ${tracerClickEvents.isLikelyBot} = 1 then 1 else 0 end), 0)`,
+      botClicks: sql<number>`coalesce(sum(case when ${tracerClickEvents.isLikelyBot} = true then 1 else 0 end), 0)`,
     })
     .from(tracerClickEvents)
     .innerJoin(tracerLinks, eq(tracerClickEvents.tracerLinkId, tracerLinks.id))
@@ -344,16 +346,20 @@ export async function getTracerAnalyticsTimeSeries(
 
   const rows = await db
     .select({
-      day: sql<string>`date(${tracerClickEvents.clickedAt}, 'unixepoch')`,
+      day: sql<string>`to_char(to_timestamp(${tracerClickEvents.clickedAt}), 'YYYY-MM-DD')`,
       clicks: sql<number>`count(${tracerClickEvents.id})`,
       uniqueOpens: sql<number>`count(distinct ${tracerClickEvents.uniqueFingerprintHash})`,
-      botClicks: sql<number>`coalesce(sum(case when ${tracerClickEvents.isLikelyBot} = 1 then 1 else 0 end), 0)`,
+      botClicks: sql<number>`coalesce(sum(case when ${tracerClickEvents.isLikelyBot} = true then 1 else 0 end), 0)`,
     })
     .from(tracerClickEvents)
     .innerJoin(tracerLinks, eq(tracerClickEvents.tracerLinkId, tracerLinks.id))
     .where(filters.length > 0 ? and(...filters) : undefined)
-    .groupBy(sql`date(${tracerClickEvents.clickedAt}, 'unixepoch')`)
-    .orderBy(sql`date(${tracerClickEvents.clickedAt}, 'unixepoch') asc`);
+    .groupBy(
+      sql`to_char(to_timestamp(${tracerClickEvents.clickedAt}), 'YYYY-MM-DD')`,
+    )
+    .orderBy(
+      sql`to_char(to_timestamp(${tracerClickEvents.clickedAt}), 'YYYY-MM-DD') asc`,
+    );
 
   return rows.map((row) => {
     const clicks = normalizeNumber(row.clicks);
@@ -392,7 +398,7 @@ export async function getTracerAnalyticsTopJobs(
       employer: jobs.employer,
       clicks: sql<number>`count(${tracerClickEvents.id})`,
       uniqueOpens: sql<number>`count(distinct ${tracerClickEvents.uniqueFingerprintHash})`,
-      botClicks: sql<number>`coalesce(sum(case when ${tracerClickEvents.isLikelyBot} = 1 then 1 else 0 end), 0)`,
+      botClicks: sql<number>`coalesce(sum(case when ${tracerClickEvents.isLikelyBot} = true then 1 else 0 end), 0)`,
       lastClickedAt: sql<number | null>`max(${tracerClickEvents.clickedAt})`,
     })
     .from(tracerClickEvents)
@@ -457,7 +463,7 @@ export async function getTracerAnalyticsTopLinks(
       destinationUrl: tracerLinks.destinationUrl,
       clicks: sql<number>`count(${tracerClickEvents.id})`,
       uniqueOpens: sql<number>`count(distinct ${tracerClickEvents.uniqueFingerprintHash})`,
-      botClicks: sql<number>`coalesce(sum(case when ${tracerClickEvents.isLikelyBot} = 1 then 1 else 0 end), 0)`,
+      botClicks: sql<number>`coalesce(sum(case when ${tracerClickEvents.isLikelyBot} = true then 1 else 0 end), 0)`,
       lastClickedAt: sql<number | null>`max(${tracerClickEvents.clickedAt})`,
     })
     .from(tracerClickEvents)

@@ -1,6 +1,3 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   DEMO_DEFAULT_JOBS,
   DEMO_DEFAULT_PIPELINE_RUNS,
@@ -8,6 +5,7 @@ import {
   DEMO_DEFAULT_STAGE_EVENTS,
 } from "@server/config/demo-defaults";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTestDb } from "../db/test-helpers";
 
 const originalEnv = { ...process.env };
 
@@ -16,29 +14,21 @@ function sortedPairs(map: Record<string, string>) {
 }
 
 describe.sequential("demo seed baseline", () => {
-  let tempDir: string;
-  let closeDb: (() => void) | null = null;
-
   beforeEach(async () => {
     vi.resetModules();
-    tempDir = await mkdtemp(join(tmpdir(), "job-ops-demo-seed-test-"));
     process.env = {
       ...originalEnv,
-      DATA_DIR: tempDir,
       NODE_ENV: "test",
       MODEL: "test-model",
       DEMO_MODE: "true",
     };
 
-    await import("../db/migrate");
-    const dbMod = await import("../db/index");
-    closeDb = dbMod.closeDb;
+    await setupTestDb();
   });
 
   afterEach(async () => {
-    if (closeDb) closeDb();
-    await rm(tempDir, { recursive: true, force: true });
     process.env = { ...originalEnv };
+    vi.clearAllMocks();
   });
 
   it("buildDemoBaseline returns deterministic, schema-shaped fixtures", async () => {
@@ -82,7 +72,7 @@ describe.sequential("demo seed baseline", () => {
     await resetDemoData();
 
     const allJobs = await db.select({ id: schema.jobs.id }).from(schema.jobs);
-    expect(allJobs.map((row) => row.id).sort()).toEqual(
+    expect(allJobs.map((row: any) => row.id).sort()).toEqual(
       DEMO_DEFAULT_JOBS.map((job) => job.id).sort(),
     );
 
@@ -131,10 +121,14 @@ describe.sequential("demo seed baseline", () => {
       ]);
 
       return {
-        settings: settingsRows.sort((a, b) => a.key.localeCompare(b.key)),
-        runs: runRows.sort((a, b) => a.id.localeCompare(b.id)),
-        jobs: jobRows.sort((a, b) => a.id.localeCompare(b.id)),
-        stageEvents: stageRows.sort((a, b) => a.id.localeCompare(b.id)),
+        settings: settingsRows.sort((a: any, b: any) =>
+          a.key.localeCompare(b.key),
+        ),
+        runs: runRows.sort((a: any, b: any) => a.id.localeCompare(b.id)),
+        jobs: jobRows.sort((a: any, b: any) => a.id.localeCompare(b.id)),
+        stageEvents: stageRows.sort((a: any, b: any) =>
+          a.id.localeCompare(b.id),
+        ),
       };
     };
 

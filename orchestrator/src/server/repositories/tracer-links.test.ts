@@ -1,25 +1,15 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTestDb } from "../db/test-helpers";
+
+const originalEnv = { ...process.env };
 
 describe.sequential("tracer-links repository", () => {
-  const originalEnv = { ...process.env };
-  let tempDir = "";
-  let closeDb: (() => void) | null = null;
-
   beforeEach(async () => {
     vi.resetModules();
-    tempDir = await mkdtemp(join(tmpdir(), "job-ops-tracer-repo-test-"));
-    process.env = {
-      ...originalEnv,
-      DATA_DIR: tempDir,
-      NODE_ENV: "test",
-    };
+    process.env = { ...originalEnv, NODE_ENV: "test" };
 
-    await import("../db/migrate");
+    await setupTestDb();
     const dbModule = await import("../db");
-    closeDb = dbModule.closeDb;
 
     await dbModule.db.insert(dbModule.schema.jobs).values({
       id: "job-tracer-1",
@@ -31,12 +21,8 @@ describe.sequential("tracer-links repository", () => {
   });
 
   afterEach(async () => {
-    closeDb?.();
-    closeDb = null;
-    if (tempDir) {
-      await rm(tempDir, { recursive: true, force: true });
-    }
     process.env = { ...originalEnv };
+    vi.clearAllMocks();
   });
 
   it("reuses token for same job + source path + destination hash", async () => {
